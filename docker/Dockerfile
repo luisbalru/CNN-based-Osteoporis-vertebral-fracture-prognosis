@@ -32,9 +32,9 @@ RUN apt-get -y install python3-pip
 RUN pip3 install --upgrade pip
 
 # create user
-RUN addgroup --gid $GROUP_ID user
-RUN adduser --disabled-password --gecos '' --uid $USER_ID --gid $GROUP_ID user
-USER user
+#RUN addgroup --gid $GROUP_ID user
+#RUN adduser --disabled-password --gecos '' --uid $USER_ID --gid $GROUP_ID user
+#USER user
 
 # install all packages
 # COPY requirements.txt .

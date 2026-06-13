@@ -168,8 +168,11 @@ class BaseModel(pl.LightningModule):
                 self.backbone.load_state_dict(pretrained_state_dict_corrected, strict=False)
             elif self.network.lower() == 'seresnetbyol100':
                 self.backbone = CustomSEResNet50()
+                path = "20260329_seresnetbyol100_3D_PrevalentFractures_0vs23_605040_DataAug50_AdamFixedLR/20260329_seresnetbyol100_3D_PrevalentFractures_0vs23_605040_DataAug50_AdamFixedLR0.0005_outerloop_0_2749685/Label0vs23"
+                best_model_path = "20260329_seresnetbyol100_3D_PrevalentFractures_0vs23_605040_DataAug50_AdamFixedLR0.0005_outerloop_0_2749685_0vs23_top_ckpt_at_epoch=20_with_validation_auroc=0.990.ckpt"
                 self._load_backbone_from_ckpt(
-                    ckpt_path=r"ca_ckpts/0_rtn_ckpt_epoch=99_step=98.00_v2.ckpt",
+                    #ckpt_path=r"ca_ckpts/0_rtn_ckpt_epoch=99_step=98.00_v2.ckpt",
+                    ckpt_path=os.path.join(path,best_model_path),
                     strict=False,
                 )
             elif self.network.lower() == 'seresnet50':
@@ -638,10 +641,10 @@ def start_training(model_name, network, max_epoch, lr, pretrained):
                                                monitor=monitoring_metric,
                                                mode=monitoring_mode)
 
-    model = PLmodel(class_ratio=class_ratio, spatial_dims=spatial_dims, learning_rate=learning_rate,
-                    network=net_architecture, optimizer_name=optimizer_name, fold=binary_label,
-                    threshold_tuning=threshold_tuning, save_folder=checkpoint_folder,
-                    metrics_file=config_file.metrics_file)
+    #model = PLmodel(class_ratio=class_ratio, spatial_dims=spatial_dims, learning_rate=learning_rate,
+    #                network=net_architecture, optimizer_name=optimizer_name, fold=binary_label,
+    #                threshold_tuning=threshold_tuning, save_folder=checkpoint_folder,
+    #                metrics_file=config_file.metrics_file)
     wandb_logger = WandbLogger(project=project_name, name=experiment_name)
     trainer = pl.Trainer(devices=1, max_epochs=epochs, logger=wandb_logger,
                          callbacks=[
@@ -654,17 +657,21 @@ def start_training(model_name, network, max_epoch, lr, pretrained):
     # For explicitly saving the checkpoint at the end of full-training
     # trainer.save_checkpoint(join(checkpoint_folder,group_name+'_'+split_name+f'Model_trained_for_epochs_{epochs}.ckpt'))
 
-    best_model_path = glob.glob(join(checkpoint_folder, '*.ckpt'))[0]
+    #best_model_path = glob.glob(join(checkpoint_folder, '*.ckpt'))[0]
+    path = "20260329_seresnetbyol100_3D_PrevalentFractures_0vs23_605040_DataAug50_AdamFixedLR/20260329_seresnetbyol100_3D_PrevalentFractures_0vs23_605040_DataAug50_AdamFixedLR0.0005_outerloop_0_2749685/Label0vs23"
+    best_model_path = "20260329_seresnetbyol100_3D_PrevalentFractures_0vs23_605040_DataAug50_AdamFixedLR0.0005_outerloop_0_2749685_0vs23_top_ckpt_at_epoch=20_with_validation_auroc=0.990.ckpt"
     match = re.search(r"epoch=(\d+)", best_model_path)
     if match:
         epoch_number = match.group(1)
     else:
         epoch_number = 0
 
-    model = PLmodel.load_from_checkpoint(best_model_path, class_ratio=class_ratio, spatial_dims=spatial_dims,
+    model = PLmodel.load_from_checkpoint(os.path.join(path,best_model_path), class_ratio=class_ratio, spatial_dims=spatial_dims,
                                          network=net_architecture, learning_rate=learning_rate, threshold=0.5, label_name=binary_label,
                                          fold=binary_label, save_folder=checkpoint_folder, split=binary_label, epoch=epoch_number,
                                          metrics_file=config_file.metrics_file)
+    print(model.backbone)
+    input()
     trainer.test(model=model, datamodule=dataset_loader)
     wandb.finish()
 
@@ -674,6 +681,7 @@ def test_network():
     label = torch.randint(0, 1, (32,))
 
     backbone = CustomSEResNet50()
+    print(backbone)
     out = backbone(image_batch)
     count_and_print_num_of_parameters(backbone)
     print("Output Shape: ", out.shape)
@@ -771,14 +779,12 @@ def main_prog(seed):
 
 
 if __name__ == "__main__":
-    # test_network()
-    main_prog(898562)
-    # image_folder = r"verse19/full_dataset_patches"
-    # labels_file = r"verse19/verse19_0vs23_splitted.csv"
-    # split_name = 'Dataset'
-    # label_name = "0vs23"
-    # inspect_data_loader(image_folder, labels_file, split_name, label_name)
-    #
-    # inspect_data_loader(image_folder=r"MrOs_dataset/patches_arbitary_sized",
-    #                     labels_file=rf"MrOs_dataset/MrOS_labels_v8/MrOs_Label_2024_FAANYSPN_SQ1_10years_splitv8_testsplit0.csv",
-    #                     split_name='Split4', label_name='IF10SQ1')
+    #test_network()
+    # main_prog(898562)
+    #image_folder = r"verse19/full_dataset_patches"
+    #labels_file = r"verse19/verse19_0vs23_splitted.csv"
+    #split_name = 'Dataset'
+    #label_name = "0vs23"
+    #inspect_data_loader(image_folder, labels_file, split_name, label_name)
+    main_prog(0)
+
