@@ -41,6 +41,9 @@ from src.nets.archs.resnet2d import Resnet18_2d
 from src.nets.archs.resnet3d import Resnet18_3d
 from src.nets.archs.resnet_family import generate_model
 
+import nibabel as nib
+
+
 torch.set_float32_matmul_precision('medium')
 warnings.filterwarnings("ignore")
 plt.rcParams['figure.figsize'] = [6, 6]
@@ -167,6 +170,7 @@ class BaseModel(pl.LightningModule):
                                                    pretrained_state_dict.items()}
                 self.backbone.load_state_dict(pretrained_state_dict_corrected, strict=False)
             elif self.network.lower() == 'seresnetbyol100':
+                # CHANGES HERE ADDING THE PATH
                 self.backbone = CustomSEResNet50()
                 path = "20260329_seresnetbyol100_3D_PrevalentFractures_0vs23_605040_DataAug50_AdamFixedLR/20260329_seresnetbyol100_3D_PrevalentFractures_0vs23_605040_DataAug50_AdamFixedLR0.0005_outerloop_0_2749685/Label0vs23"
                 best_model_path = "20260329_seresnetbyol100_3D_PrevalentFractures_0vs23_605040_DataAug50_AdamFixedLR0.0005_outerloop_0_2749685_0vs23_top_ckpt_at_epoch=20_with_validation_auroc=0.990.ckpt"
@@ -778,6 +782,177 @@ def main_prog(seed):
                 start_training(model_name, net, epoch, lr, pretrained)
 
 
+
+
+########################################################################################################################
+# SIMPLIFICATION
+
+feature_maps = {}
+
+def get_activation(name):
+    """Genera el hook para guardar la salida de una capa específica."""
+    def hook(model, input, output):
+        # Movemos inmediatamente a CPU y desvinculamos del grafo de gradientes
+        # Esto evita colapsar la memoria VRAM de la GPU
+        feature_maps[name] = output.detach().cpu()
+    return hook
+
+def register_hooks_on_all_conv3d(model):
+    """Busca y registra un hook en ABSOLUTAMENTE TODAS las capas Conv3d de la red."""
+    count = 0
+    for name, layer in model.named_modules():
+        if isinstance(layer, nn.Conv3d):
+            # Registramos el hook usando el nombre único de la capa como clave
+            layer.register_forward_hook(get_activation(name))
+            count += 1
+    print(f"--> Se han registrado hooks en las {count} capas Conv3d detectadas.")
+
+# ==========================================
+# 3. PREPROCESAMIENTO DE IMÁGENES .NII.GZ
+# ==========================================
+def load_nii_image(file_path):
+    """Carga un archivo .nii.gz y lo prepara con las dimensiones que PyTorch exige."""
+    nii = nib.load(file_path)
+    data = nii.get_fdata()
+    
+    # Convertir a tensor de PyTorch
+    tensor = torch.tensor(data, dtype=torch.float32)
+    
+    # Tu arquitectura Conv3d espera: [Batch, Channels, Depth, Height, Width]
+    # Si tu archivo .nii.gz solo tiene 3 dimensiones espaciales (X, Y, Z),
+    # añadimos la dimensión de Batch=1 y Channel=1.
+    # NOTA: Si tus archivos ya vienen con los canales integrados, ajusta esta parte.
+    if tensor.ndim == 3:
+        tensor = tensor.unsqueeze(0).unsqueeze(0)
+    elif tensor.ndim == 4:
+        # Si tiene canales pero no batch: [Channels, X, Y, Z] -> [1, Channels, X, Y, Z]
+        tensor = tensor.unsqueeze(0)
+        
+    return tensor
+
+
+
+def start_simplification(model_name, network, lr):
+    net_architecture = network
+    learning_rate = lr
+    spatial_dims = 3
+    binary_label = '0vs23'
+    group_name = model_name
+    INPUT_DIR = "verse19/validation"      # Carpeta donde están tus archivos .nii.gz
+    OUTPUT_DIR = "verse19/simplification"     # Carpeta donde se guardarán los resultados
+    CHANNELS_ENTRADA = 512                # Según tu arquitectura, el primer bloque recibe 512 canales
+
+    device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+
+    config_file = DataModuleConfig(num_cpus=2, simlr=False)
+    dataset_loader = DataModule(config_file)
+    dataset_loader.prepare_data()
+    class_ratio = dataset_loader.get_class_ratio()
+
+    checkpoint_folder_main = rf"{config_file.save_folder}/{model_name}"
+    os.makedirs(checkpoint_folder_main, exist_ok=True)
+
+    
+    checkpoint_folder = rf"{config_file.save_folder}/{model_name}/Label{binary_label}"
+    os.makedirs(checkpoint_folder, exist_ok=True)
+    checkpoint_filename = group_name + '_' + binary_label + '_top_ckpt_at_{epoch}_with_{validation_auroc:.3f}'
+    experiment_name = binary_label
+    
+  
+    path = "20260329_seresnetbyol100_3D_PrevalentFractures_0vs23_605040_DataAug50_AdamFixedLR/20260329_seresnetbyol100_3D_PrevalentFractures_0vs23_605040_DataAug50_AdamFixedLR0.0005_outerloop_0_2749685/Label0vs23"
+    best_model_path = "20260329_seresnetbyol100_3D_PrevalentFractures_0vs23_605040_DataAug50_AdamFixedLR0.0005_outerloop_0_2749685_0vs23_top_ckpt_at_epoch=20_with_validation_auroc=0.990.ckpt"
+    match = re.search(r"epoch=(\d+)", best_model_path)
+    if match:
+        epoch_number = match.group(1)
+    else:
+        epoch_number = 0
+
+    whole_model = PLmodel.load_from_checkpoint(os.path.join(path,best_model_path), class_ratio=class_ratio, spatial_dims=spatial_dims,
+                                         network=net_architecture, learning_rate=learning_rate, threshold=0.5, label_name=binary_label,
+                                         fold=binary_label, save_folder=checkpoint_folder, split=binary_label, epoch=epoch_number,
+                                         metrics_file=config_file.metrics_file)
+    
+    
+    model = whole_model.backbone
+    model.to(device)
+    model.eval() # Modo evaluación (apaga Dropout, fija BatchNorm, etc.)
+
+    # ----------------------------------------------------------------
+    # PASO B: Inicializar el LazyLinear (¡CRUCIAL!)
+    # ----------------------------------------------------------------
+    # Pasamos un tensor ficticio para que el LazyLinear calcule sus in_features
+    # Dimensiones: [Batch=1, Channels=512, Depth=32, Height=32, Width=32]
+    print("Inicializando capas Lazy (LazyLinear)...")
+    with torch.no_grad():
+        dummy_input = torch.randn(1, 1, 32, 32, 32).to(device)
+        print(dummy_input.shape)
+        input()
+        _ = model(dummy_input)
+    print("Capas Lazy inicializadas correctamente.")
+
+    # ----------------------------------------------------------------
+    # PASO C: Registrar todos los hooks
+    # ----------------------------------------------------------------
+    register_hooks_on_all_conv3d(model)
+
+    # ----------------------------------------------------------------
+    # PASO D: Procesar el directorio de archivos .nii.gz
+    # ----------------------------------------------------------------
+    if not os.path.exists(INPUT_DIR):
+        print(f"Error: El directorio de entrada '{INPUT_DIR}' no existe. Por favor, créalo o cambia la ruta.")
+        return
+
+    nii_files = [f for f in os.listdir(INPUT_DIR) if f.endswith('.nii.gz')]
+    print(f"Se encontraron {len(nii_files)} archivos para procesar.\n")
+
+    with torch.no_grad(): # Desactivamos el cálculo de gradientes por completo
+        for idx, file_name in enumerate(nii_files, 1):
+            print(f"[{idx}/{len(nii_files)}] Procesando volumen: {file_name}")
+            file_path = os.path.join(INPUT_DIR, file_name)
+            
+            try:
+                # 1. Cargar y acondicionar volumen
+                input_tensor = load_nii_image(file_path).to(device)
+                
+                # 2. Forward pass (los hooks capturan los mapas automáticamente)
+                _ = model(input_tensor)
+                
+                # 3. Guardar las características recolectadas en el disco
+                id_imagen = file_name.replace('.nii.gz', '')
+                
+                for layer_name, f_map in feature_maps.items():
+                    # Reemplazamos los puntos del nombre de la capa para evitar problemas de rutas en OS
+                    clean_layer_name = layer_name.replace('.', '_')
+                    layer_dir = os.path.join(OUTPUT_DIR, clean_layer_name)
+                    os.makedirs(layer_dir, exist_ok=True)
+                    
+                    # Guardamos el mapa en formato nativo de PyTorch (.pt)
+                    output_file = os.path.join(layer_dir, f"{id_imagen}_features.pt")
+                    torch.save(f_map, output_file)
+                
+                # 4. LIMPIEZA CRUCIAL: Vaciamos el diccionario para la siguiente imagen
+                # Si no haces esto, acumularás gigabytes en RAM hasta romper el script.
+                feature_maps.clear()
+                
+            except Exception as e:
+                print(f"ERROR procesando el archivo {file_name}: {str(e)}")
+                # Limpiamos el diccionario en caso de error para que no altere la siguiente iteración
+                feature_maps.clear()
+                continue
+
+    print("\n¡Proceso completado con éxito! Las características están organizadas por carpetas de capas en:", OUTPUT_DIR)
+
+
+def main_simplification_prog(seed):
+    set_seed(seed)
+    for lr in [1e-3]:  #to test for different Learning rates
+        for net in ["seresnetbyol100"]:  #to test different models
+            for label_name in ["0vs23"]:  #to test different labels : 0vs23, 01vs23, 0vs123
+                model_name = f"20260329_{net}_3D_PrevalentFractures_{label_name}_605040_AdamWFixedLR{lr}_outerloop_{seed}"
+                start_simplification(model_name, net, lr)
+
+
+
 if __name__ == "__main__":
     #test_network()
     # main_prog(898562)
@@ -786,5 +961,6 @@ if __name__ == "__main__":
     #split_name = 'Dataset'
     #label_name = "0vs23"
     #inspect_data_loader(image_folder, labels_file, split_name, label_name)
-    main_prog(0)
+    #main_prog(0)
+    main_simplification_prog(0)
 

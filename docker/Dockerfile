@@ -47,3 +47,4 @@ RUN pip3 install albumentations
 RUN pip3 install numpy==1.26.4
 RUN pip3 install scipy==1.11.4
 RUN pip3 install scikit-learn==1.4.2
+RUN pip3 install wandb --upgrade
